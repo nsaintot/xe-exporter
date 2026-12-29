@@ -213,6 +213,7 @@ import "C"
 
 import (
 	"fmt"
+	"os"
 	"unsafe"
 )
 
@@ -303,8 +304,34 @@ const (
 
 // ── Bridge functions ──────────────────────────────────────────────────────────
 
+// disableGPUPageFaults makes the Intel compute runtime create its GPU address
+// space without recoverable page faults, which the exporter does not use.
+//
+// Page-fault VMs need a free physical address range as large as VRAM.  On hosts
+// where the PCI root bridge window covers all of it, the xe driver returns
+// ERANGE, logs a WARNING for each attempt, and runtime 26.18+ aborts in zeInit.
+//
+// Values already set in the environment are kept.
+func disableGPUPageFaults() error {
+	for _, kv := range [][2]string{
+		{"NEOReadDebugKeys", "1"}, // release builds ignore the next key without it
+		{"EnableRecoverablePageFaults", "0"},
+	} {
+		if _, ok := os.LookupEnv(kv[0]); ok {
+			continue
+		}
+		if err := os.Setenv(kv[0], kv[1]); err != nil {
+			return fmt.Errorf("set %s: %w", kv[0], err)
+		}
+	}
+	return nil
+}
+
 // cInit calls xpumInit(false).  Must be called once before any other cXxx fn.
 func cInit() error {
+	if err := disableGPUPageFaults(); err != nil {
+		return err
+	}
 	if rc := C.xpumInit(C.bool(false)); rc != C.XPUM_OK {
 		return fmt.Errorf("xpumInit returned %d", int(rc))
 	}
